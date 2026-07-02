@@ -16364,8 +16364,10 @@ function parseIncoming(raw) {
   if (trimmed.startsWith("{")) {
     try {
       const parsed = JSON.parse(trimmed);
+      if (parsed.type === "shutdown") return "shutdown";
       if (parsed.type === "message" && typeof parsed.content === "string") {
         const inner = parseIncoming(parsed.content);
+        if (inner === "shutdown") return "shutdown";
         return {
           task: inner.task,
           effort: inner.effort ?? parsed.effort ?? parsed.inputs?.effort,
@@ -16391,13 +16393,16 @@ async function main() {
   emit({ type: "ready" });
   const argPrompt = process.argv.slice(2).join(" ").trim();
   if (argPrompt) {
-    await handleMessage(parseIncoming(argPrompt));
+    const msg = parseIncoming(argPrompt);
+    if (msg !== "shutdown") await handleMessage(msg);
     return;
   }
   const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
   for await (const line of rl) {
     if (!line.trim()) continue;
-    await handleMessage(parseIncoming(line));
+    const msg = parseIncoming(line);
+    if (msg === "shutdown") process.exit(0);
+    await handleMessage(msg);
   }
 }
 main().catch((err) => {

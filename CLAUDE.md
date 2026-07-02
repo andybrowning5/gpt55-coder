@@ -41,6 +41,11 @@ stdout: {"type":"response","content":"Changed:\n- src/auth/login.ts ...","done":
 A single CLI argument is also accepted as a one-shot task (Primordial
 sandbox dry-run path).
 
+The platform sends `{"type":"shutdown"}` on session stop — the agent must
+exit 0 immediately (never treat it as a task) so the runner can capture
+the workspace patch. Message envelopes may carry a JSON task payload in
+`content`; `parseIncoming` parses it recursively.
+
 ## OpenAI specifics
 
 - The `openai` SDK reads `OPENAI_API_KEY` from the environment. The base
