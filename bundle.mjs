@@ -16272,7 +16272,8 @@ function summarizeToolCall(name, input) {
 async function handleMessage(msg) {
   const task = (msg.task ?? "").trim();
   const effort = msg.effort ?? "medium";
-  const root = msg.root ?? ".";
+  const wsBase = process.env.WORKSPACE ?? ".";
+  const root = msg.root ? path2.resolve(wsBase, msg.root) : wsBase;
   if (!task) {
     emit({
       type: "response",

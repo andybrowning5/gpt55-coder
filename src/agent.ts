@@ -476,7 +476,12 @@ function summarizeToolCall(name: string, input: Record<string, unknown>): string
 async function handleMessage(msg: IncomingMessage): Promise<void> {
   const task = (msg.task ?? "").trim();
   const effort: Effort = msg.effort ?? "medium";
-  const root = msg.root ?? ".";
+  // The Primordial sandbox mounts the user's code at $WORKSPACE and runs
+  // the agent from its own code directory — root must resolve against the
+  // workspace, not cwd, or the model edits the agent's own source instead
+  // of the project.
+  const wsBase = process.env.WORKSPACE ?? ".";
+  const root = msg.root ? path.resolve(wsBase, msg.root) : wsBase;
 
   if (!task) {
     emit({

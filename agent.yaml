@@ -55,8 +55,8 @@ inputs:
     required: false
     default: .
     description: >
-      Root directory for the work. Defaults to the agent's working
-      directory. Paths outside the workspace are rejected.
+      Subdirectory of the workspace to work in. Defaults to the workspace
+      root. Paths outside the workspace are rejected.
 
 outputs:
   - name: summary
