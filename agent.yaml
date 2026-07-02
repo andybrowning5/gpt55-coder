@@ -1,0 +1,74 @@
+name: gpt55-coder
+display_name: GPT-5.5 Coder
+description: >
+  Code implementation agent powered by OpenAI's GPT-5.5. Takes a feature,
+  bugfix, or refactor task and implements it directly in the workspace:
+  explores the codebase, edits files, and runs shell commands (tests, build)
+  to verify the change. Reasoning effort is configurable per task: "none",
+  "low", "medium" (default), "high", or "xhigh".
+version: 0.1.0
+author:
+  name: Andy Browning
+  github: andybrowning5
+
+category: coding
+
+runtime:
+  language: node
+  run_command: node bundle.mjs
+  setup_command: npm install
+  dependencies: package.json
+  default_provider: openai
+
+model: gpt-5.5
+
+keys:
+  - provider: openai
+    required: true
+
+permissions:
+  network:
+    - domain: api.openai.com
+      reason: GPT-5.5 inference
+  filesystem:
+    workspace: readwrite
+
+inputs:
+  - name: task
+    type: string
+    required: true
+    description: >
+      The implementation task. Examples: "add a --json flag to the CLI",
+      "fix the off-by-one in src/pager.ts and add a regression test",
+      "extract the retry logic in api.ts into a helper".
+  - name: effort
+    type: string
+    required: false
+    default: medium
+    description: >
+      GPT-5.5 reasoning effort: "none" (fastest, minimal reasoning), "low",
+      "medium" (default), "high", or "xhigh" (deepest reasoning, slowest).
+      Use higher effort for gnarly cross-cutting changes, lower for
+      mechanical edits.
+  - name: root
+    type: string
+    required: false
+    default: .
+    description: >
+      Root directory for the work. Defaults to the agent's working
+      directory. Paths outside the workspace are rejected.
+
+outputs:
+  - name: summary
+    type: string
+    description: >
+      Summary of the change: files created/modified (with paths), what was
+      done in each, and how the change was verified (tests/build run and
+      their outcome), or a clear note if verification wasn't possible.
+
+tags:
+  - coding
+  - implementation
+  - code-generation
+  - gpt-5.5
+  - openai
