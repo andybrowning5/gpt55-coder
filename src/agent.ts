@@ -393,6 +393,19 @@ Keep the summary factual and concise — it is consumed by another agent.`;
 const MODEL = "gpt-5.5";
 const MAX_TURNS = 100;
 
+/**
+ * The OpenAI SDK expects its base URL to include the /v1 path segment
+ * (default: https://api.openai.com/v1), but the Primordial key-injection
+ * proxy sets OPENAI_BASE_URL to a bare localhost origin. Append /v1 when
+ * it's missing so requests hit /v1/responses upstream.
+ */
+function openaiBaseURL(): string | undefined {
+  const raw = process.env.OPENAI_BASE_URL;
+  if (!raw) return undefined;
+  const trimmed = raw.replace(/\/+$/, "");
+  return trimmed.endsWith("/v1") ? trimmed : trimmed + "/v1";
+}
+
 async function dispatchTool(
   name: string,
   input: Record<string, unknown>,
@@ -494,9 +507,7 @@ async function handleMessage(msg: IncomingMessage): Promise<void> {
 
   activity("Coder", `model=${MODEL} effort=${effort} root=${root} task=${task.slice(0, 200)}`);
 
-  // The SDK picks up OPENAI_API_KEY and OPENAI_BASE_URL (the Primordial
-  // proxy) from the environment.
-  const client = new OpenAI();
+  const client = new OpenAI({ baseURL: openaiBaseURL() });
   const instructions = buildSystemPrompt(root);
 
   let previousResponseId: string | undefined;
@@ -576,11 +587,13 @@ function parseIncoming(raw: string): IncomingMessage {
     try {
       const parsed = JSON.parse(trimmed);
       // Primordial native message envelope: {"type": "message", "content": "..."}
+      // The content is often itself a JSON task payload — parse recursively.
       if (parsed.type === "message" && typeof parsed.content === "string") {
+        const inner = parseIncoming(parsed.content);
         return {
-          task: parsed.content,
-          effort: parsed.effort ?? parsed.inputs?.effort,
-          root: parsed.root ?? parsed.inputs?.root,
+          task: inner.task,
+          effort: inner.effort ?? parsed.effort ?? parsed.inputs?.effort,
+          root: inner.root ?? parsed.root ?? parsed.inputs?.root,
         };
       }
       // Explicit inputs from runner: {"inputs": {"task": "..."}}

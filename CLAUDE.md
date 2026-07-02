@@ -43,9 +43,12 @@ sandbox dry-run path).
 
 ## OpenAI specifics
 
-- The `openai` SDK reads `OPENAI_API_KEY` and `OPENAI_BASE_URL` from the
-  environment — do NOT pass an explicit `baseURL`, or the Primordial
-  key-injection proxy gets bypassed and calls fail.
+- The `openai` SDK reads `OPENAI_API_KEY` from the environment. The base
+  URL comes from `OPENAI_BASE_URL` via `openaiBaseURL()`, which appends
+  `/v1` when missing — the Primordial proxy sets a bare localhost origin,
+  but the SDK expects the `/v1` path included (its default is
+  `https://api.openai.com/v1`). Without this, calls 404. Never hardcode
+  `api.openai.com`, or the key-injection proxy gets bypassed.
 - Conversation state threads via `previous_response_id`; only the new
   `function_call_output` items are sent each turn. `instructions` and
   `tools` are re-sent every call (they are not inherited).

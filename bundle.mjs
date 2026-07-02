@@ -16202,6 +16202,12 @@ Keep the summary factual and concise \u2014 it is consumed by another agent.`;
 }
 var MODEL = "gpt-5.5";
 var MAX_TURNS = 100;
+function openaiBaseURL() {
+  const raw = process.env.OPENAI_BASE_URL;
+  if (!raw) return void 0;
+  const trimmed = raw.replace(/\/+$/, "");
+  return trimmed.endsWith("/v1") ? trimmed : trimmed + "/v1";
+}
 async function dispatchTool(name, input, root) {
   try {
     switch (name) {
@@ -16293,7 +16299,7 @@ async function handleMessage(msg) {
     return;
   }
   activity("Coder", `model=${MODEL} effort=${effort} root=${root} task=${task.slice(0, 200)}`);
-  const client = new OpenAI();
+  const client = new OpenAI({ baseURL: openaiBaseURL() });
   const instructions = buildSystemPrompt(root);
   let previousResponseId;
   let turnInput = [{ role: "user", content: task }];
@@ -16359,10 +16365,11 @@ function parseIncoming(raw) {
     try {
       const parsed = JSON.parse(trimmed);
       if (parsed.type === "message" && typeof parsed.content === "string") {
+        const inner = parseIncoming(parsed.content);
         return {
-          task: parsed.content,
-          effort: parsed.effort ?? parsed.inputs?.effort,
-          root: parsed.root ?? parsed.inputs?.root
+          task: inner.task,
+          effort: inner.effort ?? parsed.effort ?? parsed.inputs?.effort,
+          root: inner.root ?? parsed.root ?? parsed.inputs?.root
         };
       }
       if (parsed.inputs && typeof parsed.inputs.task === "string") {
