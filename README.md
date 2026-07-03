@@ -44,8 +44,17 @@ Primordial's normal workspace diff/merge review.
 
 ## Requirements
 
-- An OpenAI API key (`primordial keys add openai`). The key is injected via
-  Primordial's security proxy — the agent never sees it.
+One of (the key is injected via Primordial's security proxy — the agent
+never sees it):
+
+- **ChatGPT/Codex subscription** (usage billed to your plan, no API
+  credits): sign in with Codex CLI (`codex login`), then run
+  `scripts/sync-codex-key.sh` to store the token as the `chatgpt-codex`
+  key. Takes precedence when both keys are configured. Codex rotates the
+  token every ~8 days — re-run the script if runs start failing with 401.
+  Note: OpenAI positions subscription tokens for personal/trusted
+  automation; for production use they recommend platform API keys.
+- **OpenAI API key** (pay-per-use): `primordial keys add openai`.
 
 ## Tools available to the model
 

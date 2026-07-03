@@ -48,18 +48,33 @@ the workspace patch. Message envelopes may carry a JSON task payload in
 
 ## OpenAI specifics
 
-- The `openai` SDK reads `OPENAI_API_KEY` from the environment. The base
-  URL comes from `OPENAI_BASE_URL` via `openaiBaseURL()`, which appends
-  `/v1` when missing — the Primordial proxy sets a bare localhost origin,
-  but the SDK expects the `/v1` path included (its default is
-  `https://api.openai.com/v1`). Without this, calls 404. Never hardcode
-  `api.openai.com`, or the key-injection proxy gets bypassed.
-- Conversation state threads via `previous_response_id`; only the new
-  `function_call_output` items are sent each turn. `instructions` and
-  `tools` are re-sent every call (they are not inherited).
+- Two auth modes, selected in `makeClient()` by env presence; subscription
+  wins when both are configured:
+  - **subscription** (`CHATGPT_CODEX_API_KEY`, the `chatgpt-codex` key):
+    Codex backend at `<origin>/backend-api/codex/responses` with headers
+    `OpenAI-Beta: responses=experimental` and `originator: codex_cli_rs`.
+    The bearer token is a ChatGPT OAuth access token (from Codex CLI's
+    `~/.codex/auth.json`); no `chatgpt-account-id` header is needed. The
+    backend REQUIRES `store: false` and `stream: true`.
+  - **api-key** (`OPENAI_API_KEY`): `OPENAI_BASE_URL` via `openaiBaseURL()`,
+    which appends `/v1` when missing — the Primordial proxy sets a bare
+    localhost origin, but the SDK expects the `/v1` path included. Without
+    this, calls 404. Never hardcode api.openai.com or chatgpt.com, or the
+    key-injection proxy gets bypassed.
+- One request shape for both modes: `store: false`, `stream: true`, full
+  history resent every turn with `include: ["reasoning.encrypted_content"]`.
+  Server-assigned item `id`/`status` fields must be stripped before resend
+  (`sanitizeItem`). Do NOT reintroduce `previous_response_id` — the
+  subscription backend rejects stored state.
+- Assemble output from `response.output_item.done` events, NOT from
+  `response.completed` — the subscription backend sends `response.output`
+  EMPTY on completion (the platform API populates it; item events work on
+  both).
 - `reasoning.effort` accepts `none|low|medium|high|xhigh` on gpt-5.5.
   If the SDK's `ReasoningEffort` type lags behind the API, widen the cast
   in `handleMessage` rather than dropping levels.
+- Subscription tokens rotate (~8 days); `scripts/sync-codex-key.sh`
+  re-syncs the vault from Codex CLI's auth file.
 
 ## Testing
 

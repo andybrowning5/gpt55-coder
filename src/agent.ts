@@ -406,6 +406,59 @@ function openaiBaseURL(): string | undefined {
   return trimmed.endsWith("/v1") ? trimmed : trimmed + "/v1";
 }
 
+type AuthMode = "subscription" | "api-key";
+
+/**
+ * Pick the auth mode. A ChatGPT/Codex subscription token (chatgpt-codex
+ * key) takes precedence over a pay-per-use OpenAI API key — that's the
+ * point of configuring it. Subscription traffic goes to the Codex backend
+ * on chatgpt.com, which serves the same Responses API shape but requires
+ * store:false and stream:true.
+ */
+function makeClient(): { client: OpenAI; auth: AuthMode } | null {
+  const codexKey = process.env.CHATGPT_CODEX_API_KEY;
+  if (codexKey) {
+    const origin = (process.env.CHATGPT_CODEX_BASE_URL ?? "https://chatgpt.com").replace(/\/+$/, "");
+    return {
+      auth: "subscription",
+      client: new OpenAI({
+        apiKey: codexKey,
+        baseURL: origin + "/backend-api/codex",
+        defaultHeaders: {
+          "OpenAI-Beta": "responses=experimental",
+          originator: "codex_cli_rs",
+        },
+      }),
+    };
+  }
+  if (process.env.OPENAI_API_KEY) {
+    return { auth: "api-key", client: new OpenAI({ baseURL: openaiBaseURL() }) };
+  }
+  return null;
+}
+
+/**
+ * Prepare a response output item for resending as input on the next turn.
+ * With store:false the server keeps no state, so the full history goes back
+ * every turn — but server-assigned item ids must be stripped or the backend
+ * rejects them.
+ */
+function sanitizeItem(item: OpenAI.Responses.ResponseOutputItem): Record<string, unknown> {
+  const { id: _id, status: _status, ...rest } = item as unknown as Record<string, unknown>;
+  return rest;
+}
+
+function extractText(output: OpenAI.Responses.ResponseOutputItem[]): string {
+  let text = "";
+  for (const item of output) {
+    if (item.type !== "message") continue;
+    for (const block of item.content) {
+      if (block.type === "output_text") text += block.text;
+    }
+  }
+  return text;
+}
+
 async function dispatchTool(
   name: string,
   input: Record<string, unknown>,
@@ -499,55 +552,82 @@ async function handleMessage(msg: IncomingMessage): Promise<void> {
     });
     return;
   }
-  if (!process.env.OPENAI_API_KEY) {
+  const made = makeClient();
+  if (!made) {
     emit({
       type: "response",
       content:
-        "Error: OPENAI_API_KEY is not set. The agent requires an OpenAI API key to call GPT-5.5.",
+        "Error: no credentials found. Configure either an OpenAI API key " +
+        "(OPENAI_API_KEY / `primordial keys add openai`) or a ChatGPT/Codex " +
+        "subscription token (`primordial keys add chatgpt-codex`).",
       done: true,
       error: true,
     });
     return;
   }
+  const { client, auth } = made;
 
-  activity("Coder", `model=${MODEL} effort=${effort} root=${root} task=${task.slice(0, 200)}`);
+  activity(
+    "Coder",
+    `model=${MODEL} auth=${auth} effort=${effort} root=${root} task=${task.slice(0, 200)}`,
+  );
 
-  const client = new OpenAI({ baseURL: openaiBaseURL() });
   const instructions = buildSystemPrompt(root);
 
-  let previousResponseId: string | undefined;
-  let turnInput: OpenAI.Responses.ResponseInput = [{ role: "user", content: task }];
+  // store:false everywhere: the Codex subscription backend requires it, and
+  // it works identically on api.openai.com — one code path for both auths.
+  // The server keeps no state, so the full history (with encrypted
+  // reasoning) is resent every turn.
+  const history: Record<string, unknown>[] = [
+    { type: "message", role: "user", content: [{ type: "input_text", text: task }] },
+  ];
   let finalText = "";
   let turn = 0;
 
   try {
     while (turn < MAX_TURNS) {
       turn++;
-      const response = await client.responses.create({
+      const stream = await client.responses.create({
         model: MODEL,
         reasoning: { effort: effort as OpenAI.ReasoningEffort },
         instructions,
         tools: TOOL_DEFS,
-        input: turnInput,
-        previous_response_id: previousResponseId,
+        input: history as unknown as OpenAI.Responses.ResponseInput,
+        store: false,
+        stream: true,
+        include: ["reasoning.encrypted_content"],
       });
-      previousResponseId = response.id;
 
-      const calls = response.output.filter(
+      // Assemble output from output_item.done events: the Codex subscription
+      // backend sends an EMPTY response.output on its response.completed
+      // event (the platform API populates it). Item events work on both.
+      const output: OpenAI.Responses.ResponseOutputItem[] = [];
+      let completed = false;
+      for await (const evt of stream) {
+        if (evt.type === "response.output_item.done") output.push(evt.item);
+        if (evt.type === "response.completed") completed = true;
+        if (evt.type === "response.failed") {
+          throw new Error(evt.response?.error?.message ?? "response.failed event");
+        }
+      }
+      if (!completed) throw new Error("Stream ended without a response.completed event.");
+
+      history.push(...output.map(sanitizeItem));
+
+      const calls = output.filter(
         (item): item is OpenAI.Responses.ResponseFunctionToolCall => item.type === "function_call",
       );
       if (!calls.length) {
-        finalText = response.output_text;
+        finalText = extractText(output);
         break;
       }
 
-      const outputs: OpenAI.Responses.ResponseInputItem.FunctionCallOutput[] = [];
       for (const call of calls) {
         let input: Record<string, unknown>;
         try {
           input = JSON.parse(call.arguments || "{}");
         } catch {
-          outputs.push({
+          history.push({
             type: "function_call_output",
             call_id: call.call_id,
             output: "Error: tool arguments were not valid JSON.",
@@ -556,9 +636,8 @@ async function handleMessage(msg: IncomingMessage): Promise<void> {
         }
         activity(call.name, summarizeToolCall(call.name, input));
         const result = await dispatchTool(call.name, input, root);
-        outputs.push({ type: "function_call_output", call_id: call.call_id, output: result });
+        history.push({ type: "function_call_output", call_id: call.call_id, output: result });
       }
-      turnInput = outputs;
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);

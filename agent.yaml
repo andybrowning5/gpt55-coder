@@ -5,8 +5,10 @@ description: >
   bugfix, or refactor task and implements it directly in the workspace:
   explores the codebase, edits files, and runs shell commands (tests, build)
   to verify the change. Reasoning effort is configurable per task: "none",
-  "low", "medium" (default), "high", or "xhigh".
-version: 0.1.0
+  "low", "medium" (default), "high", or "xhigh". Auth: an OpenAI API key
+  (pay-per-use) or a ChatGPT/Codex subscription token (chatgpt-codex key,
+  usage billed to the plan).
+version: 0.2.0
 author:
   name: Andy Browning
   github: andybrowning5
@@ -23,13 +25,25 @@ runtime:
 model: gpt-5.5
 
 keys:
+  # Pay-per-use OpenAI API key. Optional if chatgpt-codex is configured.
   - provider: openai
-    required: true
+    required: false
+  # ChatGPT/Codex subscription: store the access_token from Codex CLI's
+  # ~/.codex/auth.json as the key. Takes precedence over the openai key.
+  # Unknown provider, so domain and auth_style are declared explicitly.
+  - provider: chatgpt-codex
+    domain: chatgpt.com
+    auth_style: bearer
+    env_var: CHATGPT_CODEX_API_KEY
+    base_url_env: CHATGPT_CODEX_BASE_URL
+    required: false
 
 permissions:
   network:
     - domain: api.openai.com
-      reason: GPT-5.5 inference
+      reason: GPT-5.5 inference (API-key auth)
+    - domain: chatgpt.com
+      reason: GPT-5.5 inference via Codex subscription backend (subscription auth)
   filesystem:
     workspace: readwrite
 

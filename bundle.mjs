@@ -16208,6 +16208,41 @@ function openaiBaseURL() {
   const trimmed = raw.replace(/\/+$/, "");
   return trimmed.endsWith("/v1") ? trimmed : trimmed + "/v1";
 }
+function makeClient() {
+  const codexKey = process.env.CHATGPT_CODEX_API_KEY;
+  if (codexKey) {
+    const origin = (process.env.CHATGPT_CODEX_BASE_URL ?? "https://chatgpt.com").replace(/\/+$/, "");
+    return {
+      auth: "subscription",
+      client: new OpenAI({
+        apiKey: codexKey,
+        baseURL: origin + "/backend-api/codex",
+        defaultHeaders: {
+          "OpenAI-Beta": "responses=experimental",
+          originator: "codex_cli_rs"
+        }
+      })
+    };
+  }
+  if (process.env.OPENAI_API_KEY) {
+    return { auth: "api-key", client: new OpenAI({ baseURL: openaiBaseURL() }) };
+  }
+  return null;
+}
+function sanitizeItem(item) {
+  const { id: _id, status: _status, ...rest } = item;
+  return rest;
+}
+function extractText(output) {
+  let text = "";
+  for (const item of output) {
+    if (item.type !== "message") continue;
+    for (const block of item.content) {
+      if (block.type === "output_text") text += block.text;
+    }
+  }
+  return text;
+}
 async function dispatchTool(name, input, root) {
   try {
     switch (name) {
@@ -16290,48 +16325,64 @@ async function handleMessage(msg) {
     });
     return;
   }
-  if (!process.env.OPENAI_API_KEY) {
+  const made = makeClient();
+  if (!made) {
     emit({
       type: "response",
-      content: "Error: OPENAI_API_KEY is not set. The agent requires an OpenAI API key to call GPT-5.5.",
+      content: "Error: no credentials found. Configure either an OpenAI API key (OPENAI_API_KEY / `primordial keys add openai`) or a ChatGPT/Codex subscription token (`primordial keys add chatgpt-codex`).",
       done: true,
       error: true
     });
     return;
   }
-  activity("Coder", `model=${MODEL} effort=${effort} root=${root} task=${task.slice(0, 200)}`);
-  const client = new OpenAI({ baseURL: openaiBaseURL() });
+  const { client, auth } = made;
+  activity(
+    "Coder",
+    `model=${MODEL} auth=${auth} effort=${effort} root=${root} task=${task.slice(0, 200)}`
+  );
   const instructions = buildSystemPrompt(root);
-  let previousResponseId;
-  let turnInput = [{ role: "user", content: task }];
+  const history = [
+    { type: "message", role: "user", content: [{ type: "input_text", text: task }] }
+  ];
   let finalText = "";
   let turn = 0;
   try {
     while (turn < MAX_TURNS) {
       turn++;
-      const response = await client.responses.create({
+      const stream = await client.responses.create({
         model: MODEL,
         reasoning: { effort },
         instructions,
         tools: TOOL_DEFS,
-        input: turnInput,
-        previous_response_id: previousResponseId
+        input: history,
+        store: false,
+        stream: true,
+        include: ["reasoning.encrypted_content"]
       });
-      previousResponseId = response.id;
-      const calls = response.output.filter(
+      const output = [];
+      let completed = false;
+      for await (const evt of stream) {
+        if (evt.type === "response.output_item.done") output.push(evt.item);
+        if (evt.type === "response.completed") completed = true;
+        if (evt.type === "response.failed") {
+          throw new Error(evt.response?.error?.message ?? "response.failed event");
+        }
+      }
+      if (!completed) throw new Error("Stream ended without a response.completed event.");
+      history.push(...output.map(sanitizeItem));
+      const calls = output.filter(
         (item) => item.type === "function_call"
       );
       if (!calls.length) {
-        finalText = response.output_text;
+        finalText = extractText(output);
         break;
       }
-      const outputs = [];
       for (const call of calls) {
         let input;
         try {
           input = JSON.parse(call.arguments || "{}");
         } catch {
-          outputs.push({
+          history.push({
             type: "function_call_output",
             call_id: call.call_id,
             output: "Error: tool arguments were not valid JSON."
@@ -16340,9 +16391,8 @@ async function handleMessage(msg) {
         }
         activity(call.name, summarizeToolCall(call.name, input));
         const result = await dispatchTool(call.name, input, root);
-        outputs.push({ type: "function_call_output", call_id: call.call_id, output: result });
+        history.push({ type: "function_call_output", call_id: call.call_id, output: result });
       }
-      turnInput = outputs;
     }
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);
